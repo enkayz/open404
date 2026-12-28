@@ -6,6 +6,88 @@ Production-ready, clean-room MIT-licensed Python 3.11+ SDK, CLI, Ableton Live 11
 
 ---
 
+## Install in One Step
+
+One command installs Open404-Live with a **single `[Y/f/n]` prompt** across macOS, Linux, Windows, and any Python 3.11+ shell (terminal, `python -c`, REPL, IDLE, IPython, or Jupyter). The core install uses pure stdlib file copy — **no `pip` or `venv` required**.
+
+### macOS / Linux
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/enkayz/open404/main/install.py | python3 -
+```
+
+### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/enkayz/open404/main/install.py | py -
+```
+
+### Any Python Shell (REPL, IDLE, IPython, Jupyter)
+
+```python
+import urllib.request as u; exec(u.urlopen("https://raw.githubusercontent.com/enkayz/open404/main/install.py").read())
+```
+
+To pass installer flags inside an interactive Python shell, set `OPEN404_INSTALL_ARGS` before running:
+
+```python
+import os, urllib.request as u
+os.environ["OPEN404_INSTALL_ARGS"] = "--full"
+exec(u.urlopen("https://raw.githubusercontent.com/enkayz/open404/main/install.py").read())
+```
+
+### From a Local Clone
+
+```bash
+python3 install.py          # macOS / Linux
+py install.py               # Windows
+```
+
+### What the Installer Does
+
+- Copies `open404` into `~/.open404/lib` (or `$OPEN404_HOME/lib`) with atomic swap and rollback backups.
+- Writes cross-platform launchers (`~/.open404/bin/open404` and `open404.cmd`).
+- Adds `~/.open404/bin` to your shell profile (`~/.zshrc`, `~/.bashrc`, `~/.bash_profile`, `~/.profile`, fish `conf.d/open404.fish`, or Windows `HKCU\Environment\Path`).
+- Writes `open404.pth` into your user site-packages so `import open404` and `python -m open404` work in every shell.
+- Auto-detects Ableton Live's User Library (macOS/Windows), installs `Open404_MK2` into `Remote Scripts/`, compiles all 3 Max for Live `.amxd` devices into `Open404 Devices/`, and marks managed folders for safe uninstall.
+- Optionally creates `~/.open404/venv` with live MIDI/Link/OSC/USB-CDC/NumPy extras when you choose `[f]ull` (or pass `--full`).
+
+### Single Prompt
+
+```text
+Proceed? [Y]es / [f]ull (adds live MIDI/Link/numpy extras) / [n]o:
+```
+
+When stdin is not a TTY (for example, piped via `curl | python3 -`), the installer prints `non-interactive: proceeding with defaults` and installs the zero-dependency core automatically. Pass flags after `--` (or `-`) when piping:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/enkayz/open404/main/install.py | python3 - --full
+```
+
+### Installer Flags
+
+| Flag | Description |
+| --- | --- |
+| `-y`, `--yes` | Proceed without prompting |
+| `--full` | Install optional `transport` + `dsp` extras inside `~/.open404/venv` |
+| `--with-transport` | Install live MIDI, USB CDC, OSC, and Ableton Link extras |
+| `--with-dsp` | Install optional NumPy resampling fast path |
+| `--ableton-user-library PATH` | Override or specify Ableton User Library path (useful on Linux/custom setups) |
+| `--no-ableton` | Skip Remote Script and Max for Live `.amxd` installation |
+| `--no-path` | Do not modify shell rc files or Windows `PATH` |
+| `--no-pth` | Do not write `open404.pth` into site-packages |
+| `--home PATH` | Install root (default: `~/.open404` or `$OPEN404_HOME`) |
+| `--source PATH` | Install from a local repository checkout |
+| `--ref REF` | Git branch, tag, or SHA when downloading from GitHub (default: `main`) |
+| `--archive-url URL` | Override source tarball URL (supports `file://`) |
+| `--repair` | Repair existing installation without prompting (keeps backups) |
+| `--status` | Show install health via `open404 doctor` |
+| `--recover-config` | Validate/recover `config.json` and exit |
+| `--uninstall` | Remove installed files, PATH hooks, `.pth`, and marker-verified Ableton folders (preserves user config) |
+| `--purge` | With `--uninstall`, delete the entire `OPEN404_HOME` directory |
+
+---
+
 ## Architecture Overview
 
 ```mermaid
@@ -32,7 +114,7 @@ flowchart LR
 
 ---
 
-## Installation & Environment Setup
+## Manual / Developer Installation
 
 ### 1. Clone & Editable Install (Core Only — Zero Dependencies)
 
@@ -218,13 +300,70 @@ open404 cdc-inspect
 
 ### 9. `open404 daemon`
 
-Starts the drift-compensated monotonic 24 PPQN **Idle-Safe MIDI Clock** engine (`0xF8` continues streaming even while stopped so the SP-404MKII does not fall back to internal tempo) plus the `asyncio` UDP OSC 1.0 server.
+Starts the drift-compensated monotonic 24 PPQN **Idle-Safe MIDI Clock** engine (`0xF8` continues streaming even while stopped so the SP-404MKII does not fall back to internal tempo) plus the `asyncio` UDP OSC 1.0 server. Defaults are read from `config.json`.
 
 ```bash
 open404 daemon --bpm 124.0 --osc-host 127.0.0.1 --osc-port 9000 --midi-mode mode_b --duration 30
 ```
 
 Add `--no-idle-safe` if you want `0xF8` ticks emitted only while transport is playing.
+
+### 10. `open404 config` & `open404 doctor`
+
+```bash
+open404 config show
+open404 config path
+open404 config set midi_mode mode_a
+open404 config set sd_root /Volumes/SP404
+open404 config backups
+open404 config recover
+open404 config recover --from ~/.open404/backups/config/config-<ts>.json
+open404 config reset
+open404 doctor
+open404 doctor --fix
+```
+
+---
+
+## Configuration & Recovery
+
+- **Config file**: `~/.open404/config.json` (override root with `OPEN404_HOME`).
+- **Backups**: `~/.open404/backups/config/` (keeps the newest 20 valid backups and 10 quarantined corrupt files).
+- **Automatic recovery**: Whenever `config.json` is unreadable or invalid JSON, Open404 moves it to `config.corrupt-<timestamp>.json`, restores the newest valid backup (or defaults), prints a notice to `stderr`, and atomically rewrites a clean `config.json`. Individual invalid fields are reset to defaults while preserving all other settings and unknown forward-compatible keys.
+- **Standalone recovery**: Run `python3 ~/.open404/install.py --recover-config` or `open404 doctor --fix`.
+
+| Key | Default | Used By |
+| --- | --- | --- |
+| `midi_mode` | `"mode_b"` | `daemon` (`mode_a` or `mode_b`) |
+| `osc_host` | `"127.0.0.1"` | `daemon` |
+| `osc_port` | `9000` | `daemon` (`0..65535`) |
+| `daemon_bpm` | `120.0` | `daemon` (`40.0..200.0`) |
+| `idle_safe_clock` | `true` | `daemon` |
+| `auto_mono` | `true` | Default preference |
+| `sd_root` | `""` | `validate-sd` default root when omitted |
+| `ableton_user_library` | `""` | Reused by `install.py --repair` |
+
+---
+
+## Repair & Uninstall
+
+```bash
+# Check installation health and config
+python3 ~/.open404/install.py --status
+open404 doctor
+
+# Repair broken launcher, library, Ableton assets, or config
+python3 ~/.open404/install.py --repair
+
+# Or re-run directly from GitHub
+curl -fsSL https://raw.githubusercontent.com/enkayz/open404/main/install.py | python3 - --repair
+
+# Uninstall (preserves config.json and config backups)
+python3 ~/.open404/install.py --uninstall
+
+# Uninstall and remove everything under OPEN404_HOME
+python3 ~/.open404/install.py --uninstall --purge
+```
 
 ---
 
@@ -349,10 +488,14 @@ engine.release_efx_grab(0)         # Restores Slicer & prior CTRL values
 open404/
 ├── LICENSE
 ├── README.md
+├── install.py
 ├── pyproject.toml
 ├── src/open404/
 │   ├── __init__.py
+│   ├── __main__.py
 │   ├── cli.py
+│   ├── config.py
+│   ├── doctor.py
 │   ├── core/        # constants.py, models.py, dsp_resample.py
 │   ├── formats/     # padconf.py, smp.py, pattern.py, pict_bmp.py, sdcard.py
 │   ├── daw/         # als_schema.py, sp_to_als.py, als_to_sp.py, m4l_builder.py
@@ -369,7 +512,9 @@ open404/
     ├── test_smp_wav_transcode.py
     ├── test_midi_bus_and_modes.py
     ├── test_als_bidirectional.py
-    └── test_clock_drift_and_osc.py
+    ├── test_clock_drift_and_osc.py
+    ├── test_config_recovery.py
+    └── test_installer.py
 ```
 
 ---

@@ -5,14 +5,26 @@ from __future__ import annotations
 import argparse
 import asyncio
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import sys
 
+from open404 import __version__
+from open404.config import (
+    USER_KEYS,
+    config_path,
+    list_backups,
+    load_config,
+    reset_config,
+    restore_backup,
+    set_config_value,
+)
 from open404.core.constants import ROLAND_USB_VID
 from open404.core.models import MidiMode
 from open404.daw.als_to_sp import convert_als_to_sp_project
 from open404.daw.m4l_builder import build_all_m4l_devices
 from open404.daw.sp_to_als import convert_sp_project_to_als
+from open404.doctor import run_doctor
 from open404.formats.padconf import PadConfOverlay
 from open404.formats.pict_bmp import render_project_boot_bmp, write_boot_bmp
 from open404.formats.sdcard import validate_sd_tree
@@ -159,11 +171,75 @@ def _cmd_render_boot_bmp(args: argparse.Namespace) -> int:
 
 
 def _cmd_validate_sd(args: argparse.Namespace) -> int:
+    if not args.root:
+        print(
+            "error: no SD root given; pass a path or run: open404 config set sd_root /path/to/SD",
+            file=sys.stderr,
+        )
+        return 2
     report = validate_sd_tree(Path(args.root), filesystem=args.filesystem)
     print(f"Root: {report.root} | Projects: {report.projects_found} | Valid: {report.is_valid}")
     for issue in report.issues:
         print(f"  [{issue.severity.upper()}] {issue.path}: {issue.message}")
     return 0 if report.is_valid else 2
+
+
+def _cmd_config(args: argparse.Namespace) -> int:
+    action = args.config_cmd
+    if action == "path":
+        print(config_path())
+        return 0
+    if action == "show":
+        res = load_config(auto_repair=True)
+        print(json.dumps(res.config, indent=2, sort_keys=True))
+        print(f"Config path: {config_path()}")
+        return 0
+    if action == "set":
+        try:
+            updated = set_config_value(args.key, args.value)
+        except (KeyError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            print(f"valid keys: {', '.join(USER_KEYS)}", file=sys.stderr)
+            return 2
+        print(f"Set {args.key} = {updated[args.key]!r}")
+        return 0
+    if action == "reset":
+        fresh = reset_config()
+        print(f"Reset configuration to defaults at {config_path()}")
+        print(json.dumps(fresh, indent=2, sort_keys=True))
+        return 0
+    if action == "backups":
+        found = list_backups()
+        if not found:
+            print("No config backups found.")
+            return 0
+        for idx, bpath in enumerate(found, start=1):
+            print(f"{idx:2d}. {bpath}")
+        return 0
+    if action == "recover":
+        if args.from_file:
+            try:
+                _cfg, used = restore_backup(args.from_file)
+            except (FileNotFoundError, ValueError) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+            print(f"Recovered config from backup: {used}")
+            return 0
+        try:
+            _cfg, used = restore_backup()
+            print(f"Recovered config from backup: {used}")
+            return 0
+        except FileNotFoundError:
+            res = load_config(auto_repair=True)
+            print(f"No backup found; config source: {res.source}")
+            for msg in res.messages:
+                print(f"  - {msg}")
+            return 0
+    return 2
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    return run_doctor(fix=args.fix)
 
 
 def _cmd_cdc_inspect(args: argparse.Namespace) -> int:
@@ -209,12 +285,23 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    cfg_result = load_config(auto_repair=True)
+    if cfg_result.recovered or cfg_result.repaired:
+        for msg in cfg_result.messages:
+            print(f"open404: config {msg}", file=sys.stderr)
+    cfg = cfg_result.config
+
     parser = argparse.ArgumentParser(
         prog="open404",
         description=(
             "Open404-Live: SP-404MKII <-> Ableton Live integration suite. "
             "Not affiliated with or endorsed by Roland Corporation or Ableton AG."
         ),
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"open404 {__version__}",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -272,7 +359,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bmp.set_defaults(func=_cmd_render_boot_bmp)
 
     p_val = sub.add_parser("validate-sd", help="Validate SP-404MKII SD directory for FAT32/exFAT")
-    p_val.add_argument("root")
+    p_val.add_argument("root", nargs="?", default=cfg["sd_root"] or None)
     p_val.add_argument("--filesystem", choices=["fat32", "exfat"], default="exfat")
     p_val.set_defaults(func=_cmd_validate_sd)
 
@@ -280,14 +367,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_cdc.set_defaults(func=_cmd_cdc_inspect)
 
     p_dmn = sub.add_parser("daemon", help="Run idle-safe 24 PPQN Link/OSC bridge daemon")
-    p_dmn.add_argument("--bpm", type=float, default=120.0)
-    p_dmn.add_argument("--osc-host", default="127.0.0.1")
-    p_dmn.add_argument("--osc-port", type=int, default=9000)
-    p_dmn.add_argument("--midi-mode", choices=["mode_a", "mode_b"], default="mode_a")
+    p_dmn.add_argument("--bpm", type=float, default=cfg["daemon_bpm"])
+    p_dmn.add_argument("--osc-host", default=cfg["osc_host"])
+    p_dmn.add_argument("--osc-port", type=int, default=cfg["osc_port"])
+    p_dmn.add_argument("--midi-mode", choices=["mode_a", "mode_b"], default=cfg["midi_mode"])
     p_dmn.add_argument("--no-idle-safe", action="store_true")
     p_dmn.add_argument("--duration", type=float, default=0.2)
     p_dmn.add_argument("--dry-run", action="store_true", default=True)
-    p_dmn.set_defaults(func=_cmd_daemon)
+    p_dmn.set_defaults(func=_cmd_daemon, no_idle_safe=not cfg["idle_safe_clock"])
+
+    p_cfg = sub.add_parser("config", help="View, edit, back up, or recover Open404 config")
+    cfg_sub = p_cfg.add_subparsers(dest="config_cmd", required=True)
+    cfg_sub.add_parser("show", help="Print effective configuration as JSON")
+    cfg_sub.add_parser("path", help="Print config.json path")
+    p_cfg_set = cfg_sub.add_parser("set", help="Set a user configuration key")
+    p_cfg_set.add_argument("key")
+    p_cfg_set.add_argument("value")
+    cfg_sub.add_parser("reset", help="Reset user settings to defaults (keeps install record)")
+    cfg_sub.add_parser("backups", help="List saved config backups newest first")
+    p_cfg_rec = cfg_sub.add_parser("recover", help="Restore config from backup or auto-repair")
+    p_cfg_rec.add_argument("--from", dest="from_file", default=None)
+    p_cfg.set_defaults(func=_cmd_config)
+
+    p_doc = sub.add_parser("doctor", help="Check Python, config, install paths, and optional extras")
+    p_doc.add_argument("--fix", action="store_true", help="Auto-repair config and broken install")
+    p_doc.set_defaults(func=_cmd_doctor)
     return parser
 
 
