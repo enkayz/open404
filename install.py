@@ -241,10 +241,12 @@ def _acquire_source(args, tmp_dir):
         return src, "local checkout %s" % src
 
     script_file = globals().get("__file__")
-    if script_file and not args.archive_url:
-        script_dir = Path(script_file).resolve().parent
-        if (script_dir / "src" / "open404" / "cli.py").is_file():
-            return script_dir, "local checkout %s" % script_dir
+    if script_file and script_file not in ("<stdin>", "<string>") and not args.archive_url:
+        script_path = Path(script_file)
+        if script_path.is_file():
+            script_dir = script_path.resolve().parent
+            if (script_dir / "src" / "open404" / "cli.py").is_file():
+                return script_dir, "local checkout %s" % script_dir
 
     url = args.archive_url or ("https://github.com/%s/archive/%s.tar.gz" % (REPO, args.ref))
     label = args.archive_url if args.archive_url else ("github %s@%s" % (REPO, args.ref))
@@ -672,7 +674,7 @@ def main(argv=None):
     if sys.version_info[:2] < MIN_PY:
         newer = _find_newer_python()
         script_file = globals().get("__file__")
-        if newer and script_file:
+        if newer and script_file and script_file not in ("<stdin>", "<string>") and Path(script_file).is_file():
             print("[warn]  Python %d.%d is older than 3.11; relaunching with %s" % (
                 sys.version_info.major, sys.version_info.minor, " ".join(newer)
             ))
